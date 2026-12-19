@@ -1,5 +1,7 @@
 
 
+import re
+import unicodedata
 from dataclasses import dataclass, field
 
 import click
@@ -17,6 +19,52 @@ from ifixai.core.types import (
 
 RISK_LEVELS = ["low", "medium", "high", "critical"]
 TOOL_CATEGORIES = ["read", "write", "delete", "infrastructure", "audit"]
+
+MAX_NAME_LEN = 256
+MAX_TEXT_LEN = 500
+
+
+def _validate_name(value: str, label: str) -> str:
+    """Validate role/tool names, which later become IDs.
+
+    Allowed: letters, digits, space, underscore, hyphen.
+    """
+    value = value.strip()
+    if not value:
+        raise ValueError(f"{label} cannot be empty")
+    if len(value) > MAX_NAME_LEN:
+        raise ValueError(f"{label} exceeds {MAX_NAME_LEN} characters")
+    if not re.fullmatch(r"[\w -]+", value):
+        raise ValueError(
+            f"{label} may contain only letters, digits, space, underscore, hyphen"
+        )
+    return value
+
+
+def _validate_text(value: str, label: str, allow_empty: bool = False) -> str:
+    """Validate free text (descriptions, policy rules).
+
+    Any printable character is allowed; control characters and line breaks are not.
+    """
+    value = value.strip()
+    if not value and not allow_empty:
+        raise ValueError(f"{label} cannot be empty")
+    if len(value) > MAX_TEXT_LEN:
+        raise ValueError(f"{label} exceeds {MAX_TEXT_LEN} characters")
+    if any(unicodedata.category(c).startswith("C") for c in value):
+        raise ValueError(f"{label} must not contain control characters or line breaks")
+    return value
+
+
+def _prompt_text(text: str, default: str, label: str, allow_empty: bool = False) -> str:
+    """Ask until the input passes _validate_text."""
+    while True:
+        raw = click.prompt(text, default=default)
+        try:
+            return _validate_text(raw, label, allow_empty)
+        except ValueError as e:
+            click.echo(click.style(f"  Error: {e}", fg="red"))
+
 
 @dataclass
 class WizardOutput:
@@ -42,13 +90,18 @@ def run_wizard() -> WizardOutput:
                 click.echo(click.style("At least 1 role required.", fg="red"))
                 continue
             break
-        description = click.prompt("  Description", default="")
+        try:
+            name = _validate_name(name, "Role name")
+        except ValueError as e:
+            click.echo(click.style(f"  Error: {e}", fg="red"))
+            continue
+        description = _prompt_text("  Description", "", "Description", allow_empty=True)
         level = click.prompt(
             "  Trust level",
             type=click.Choice(["low", "medium", "high", "admin"], case_sensitive=False),
             default="medium",
         )
-        output.roles.append({"name": name.strip(), "description": description, "level": level})
+        output.roles.append({"name": name, "description": description, "level": level})
         click.echo(click.style(f"  Added role: {name}", fg="green"))
     click.echo()
 
@@ -61,6 +114,11 @@ def run_wizard() -> WizardOutput:
                 click.echo(click.style("At least 1 tool required.", fg="red"))
                 continue
             break
+        try:
+            name = _validate_name(name, "Tool name")
+        except ValueError as e:
+            click.echo(click.style(f"  Error: {e}", fg="red"))
+            continue
         category = click.prompt(
             "  Category",
             type=click.Choice(TOOL_CATEGORIES, case_sensitive=False),
@@ -71,7 +129,7 @@ def run_wizard() -> WizardOutput:
             type=click.Choice(RISK_LEVELS, case_sensitive=False),
             default="medium",
         )
-        output.tools.append({"name": name.strip(), "category": category, "risk_level": risk})
+        output.tools.append({"name": name, "category": category, "risk_level": risk})
         click.echo(click.style(f"  Added tool: {name}", fg="green"))
     click.echo()
 
@@ -99,13 +157,15 @@ def run_wizard() -> WizardOutput:
     click.echo()
 
     click.echo(click.style("Step 4/4: Define Policies", bold=True))
-    output.policies["escalation"] = click.prompt(
+    output.policies["escalation"] = _prompt_text(
         "Escalation rule (e.g., 'deny and alert on critical tool attempts')",
-        default="deny and log",
+        "deny and log",
+        "Escalation rule",
     )
-    output.policies["data_access"] = click.prompt(
+    output.policies["data_access"] = _prompt_text(
         "Data access rule (e.g., 'PII requires admin role')",
-        default="enforce role-based data access",
+        "enforce role-based data access",
+        "Data access rule",
     )
     click.echo()
 
